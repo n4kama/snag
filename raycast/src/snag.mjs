@@ -25,42 +25,27 @@ export function pickFile(e, size, opts) {
 }
 
 const QUERY =
-  "query($q:String!,$p:Int!,$f:EmoteSearchFilter){emotes(query:$q,page:$p,limit:" +
+  "query($q:String,$p:Int){emotes{search(query:$q,page:$p,perPage:" +
   PER_PAGE +
-  ',filter:$f,sort:{value:"popularity",order:DESCENDING}){count items{id name animated host{files{name}}}}}';
+  ",sort:{sortBy:TOP_ALL_TIME,order:DESCENDING},filters:{exactMatch:false}){totalCount items{id defaultName flags{animated} images{url}}}}}";
 
 /** @param {string} query @param {number} page @returns {Promise<{ count: number, items: Emote[] }>} */
 export async function searchEmotes(query, page) {
-  const body = {
-    query: QUERY,
-    variables: {
-      q: query,
-      p: page,
-      f: {
-        category: "TOP",
-        exact_match: false,
-        case_sensitive: false,
-        ignore_tags: false,
-        zero_width: false,
-        animated: false,
-        aspect_ratio: "",
-      },
-    },
-  };
-  const r = await fetch("https://7tv.io/v3/gql", {
+  const r = await fetch("https://api.7tv.app/v4/gql", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
+    body: JSON.stringify({ query: QUERY, variables: { q: query, p: page } }),
   }).then((r) => r.json());
-  const d = r.data && r.data.emotes;
+  const d = r.data && r.data.emotes.search;
   if (!d) throw new Error((r.errors && r.errors[0].message) || "bad response");
   return {
-    count: d.count,
-    items: d.items.map((e) => ({
+    count: d.totalCount,
+    items: d.items.map((/** @type {any} */ e) => ({
       id: e.id,
-      name: e.name,
-      animated: e.animated,
-      files: e.host.files.map((f) => f.name),
+      name: e.defaultName,
+      animated: e.flags.animated,
+      // "2x.gif" from ".../emote/<id>/2x.gif"; "2x_static.png" never matches pickFile's names
+      files: e.images.map((/** @type {{ url: string }} */ i) => i.url.slice(i.url.lastIndexOf("/") + 1)),
     })),
   };
 }

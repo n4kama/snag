@@ -32,7 +32,7 @@ Two static files, `index.html` and the shared `snag.js`. No backend, no build
 step, no dependencies, no tracking.
 
 It talks to the API directly from the browser — both
-`7tv.io` and `cdn.7tv.app` send permissive CORS headers, so no proxy is needed.
+`api.7tv.app` and `cdn.7tv.app` send permissive CORS headers, so no proxy is needed.
 
 Emotes are copied via the async Clipboard API. 7TV serves static emotes as PNG
 and animated ones as gif/webp/avif, and the app copies whichever the emote
