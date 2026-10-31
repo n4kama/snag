@@ -1,6 +1,6 @@
-// The contract both front ends share: the 7TV query, and which file to fetch for an emote.
-// Plain ES module, no build step — the web app imports it over HTTP, the Raycast extension
-// bundles it. Anything platform-specific (clipboard formats, pasting) stays in the callers.
+// The 7TV query, and which file to fetch for an emote. Plain ES module with no build step:
+// the web app imports it over HTTP and snag.test.mjs runs it under Node. Clipboard formats
+// and conversion stay in index.html.
 
 export const CDN = "https://cdn.7tv.app/emote/";
 export const SIZES = ["1x", "2x", "3x", "4x"];

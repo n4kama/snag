@@ -1,7 +1,7 @@
-// node --test src/   (Node strips the types, no test framework needed)
+// node --test public/snag.test.mjs   (no test framework needed)
 import { strictEqual, throws } from "node:assert";
 import { test } from "node:test";
-import { pick } from "./pick.ts";
+import { pickFile as pick } from "./snag.js";
 
 const anim = { id: "a", name: "anim", animated: true, files: ["1x.webp", "1x.gif", "2x.webp", "2x.gif"] };
 const stat = { id: "s", name: "stat", animated: false, files: ["1x.webp", "1x.png", "2x.webp", "2x.png"] };
