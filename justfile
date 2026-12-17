@@ -20,7 +20,7 @@ build: install
     cd seventv-search && npx tsc --noEmit && npm run build
 
 test: install
-    node --test public/snag.test.mjs
+    node --test public/*.test.mjs
     cd seventv-search && npm test
 
 lint: install

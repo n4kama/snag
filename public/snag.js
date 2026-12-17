@@ -11,14 +11,18 @@ export const MAX_PAGE = 100; // the API rejects page > 100 outright
 
 // Animated emotes ship gif+webp+avif and no png; static ship png+webp+avif and no gif.
 // So resolve against the file list the API actually returned, never a guessed URL.
-// gif:false is for callers whose clipboard refuses GIF — they get the static path instead.
-/** @param {Emote} e @param {string} size @param {{ gif?: boolean }} [opts] */
+// gif:false uses the static path when the clipboard refuses GIF, except for animated Teams mode.
+/** @param {Emote} e @param {string} size @param {{ gif?: boolean, mode?: 'original'|'teams' }} [opts] */
 export function pickFile(e, size, opts) {
   const gif = !opts || opts.gif !== false;
   const order = [size, ...SIZES.filter((s) => s !== size)]; // preferred size, then fall back
   const near = (ext) => order.map((s) => s + "." + ext).find((n) => e.files.includes(n));
 
-  const file = (gif && e.animated && near("gif")) || near("png") || near("webp");
+  const teamsGif = e.animated && opts?.mode === "teams";
+  const file = teamsGif
+    ? [...SIZES].reverse().map((s) => s + ".gif").find((n) => e.files.includes(n))
+    : (gif && e.animated && near("gif")) || near("png") || near("webp");
+  if (!file && teamsGif) throw new Error(e.name + ": Teams mode requires a native GIF");
   if (!file) throw new Error(e.name + ": no usable file in " + e.files.join(", "));
   const [got, ext] = file.split(".");
   return { url: CDN + e.id + "/" + file, file, size: got, ext };

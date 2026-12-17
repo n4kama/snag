@@ -27,7 +27,7 @@
     background:var(--card); color:var(--dim);
   }
   .seg button[aria-pressed=true] { background:var(--accent); color:#000; }
-  #status { padding:0 4px; font-size:13px; color:var(--dim); min-height:18px; margin-top:8px; }
+  #status, #gif-note, #busy { padding:0 4px; font-size:13px; color:var(--dim); min-height:18px; margin-top:8px; }
   #grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(96px,1fr)); gap:8px; padding:0 12px 24px; }
   .tile {
     background:var(--card); border-radius:12px; padding:8px 6px; text-align:center;
@@ -60,6 +60,9 @@
 <header>
   <input id="q" type="search" placeholder="Search emotes…" autocomplete="off" autocorrect="off" autocapitalize="off" enterkeyhint="search">
   <div class="seg" id="sizes"><b>SIZE</b></div>
+  <div class="seg" id="gif-modes"><b>GIF</b></div>
+  <div id="gif-note">Teams GIF: largest GIF, shorter side at least 180px, native sharing. Not a universal Teams requirement; size still applies to static images.</div>
+  <div id="busy" role="status" hidden>Preparing image - please wait...</div>
   <div id="status">Trending</div>
 </header>
 <div id="grid"></div>
@@ -73,20 +76,22 @@ import { CDN, SIZES, PER_PAGE, MAX_PAGE, pickFile, searchEmotes } from './snag.j
 // supports() tells us up front on browsers that implement it, otherwise we find out on write.
 // The Clipboard API spec only allows text/plain, text/html and image/png to be written;
 // WebKit rejects image/gif outright. supports() answers up front where implemented, otherwise
-// we learn from the first failed write and remember it.
+// we learn from an explicit format refusal and remember it.
 let gifClip = localStorage.gifClip ? localStorage.gifClip === 'true' : null;   // null = unknown
 if (gifClip === null && typeof ClipboardItem !== 'undefined' && ClipboardItem.supports)
   gifClip = ClipboardItem.supports('image/gif');
 const learnGif = ok => { gifClip = ok; localStorage.gifClip = ok; };
 
 let size = localStorage.size || '2x';
+let gifMode = localStorage.gifMode === 'teams' ? 'teams' : 'original';
 
 const $ = id => document.getElementById(id);
 const $q = $('q'), $grid = $('grid'), $status = $('status'), $toast = $('toast'), $more = $('more');
+const $busy = $('busy');
 const gifCache = new Map();
 let seq = 0;
 
-const canShareFiles = !!(navigator.canShare &&
+const canShareFiles = !!(navigator.share && navigator.canShare &&
   navigator.canShare({ files: [new File([], 'a.gif', { type: 'image/gif' })] }));
 
 function toast(msg, bad) {
@@ -112,15 +117,86 @@ const drawSizes = () =>
 
 // Maps the shared file choice onto what this browser's clipboard will actually accept:
 // a refused GIF means taking the static path, and webp means a canvas conversion.
-function pick(e, force) {
-  const f = pickFile(e, size, { gif: force === 'gif' || gifClip !== false });
+function pick(e, force, mode = 'original') {
+  const f = pickFile(e, size, { gif: force === 'gif' || gifClip !== false, mode });
   return { url: f.url, type: f.ext === 'gif' ? 'image/gif' : 'image/png', convert: f.ext === 'webp' };
 }
 
-const grab = url => fetch(url).then(r => {
-  if (!r.ok) throw new Error('HTTP ' + r.status);
-  return r.blob();
-});
+async function grab(url) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error('Image download timed out')), 10000);
+  try {
+    const response = await fetch(url, { signal: controller.signal });
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    return await response.blob();
+  } catch (err) {
+    controller.abort();
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const MAX_GIF_BYTES = 8 * 1024 * 1024;
+
+async function grabGif(url) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error('GIF download timed out')), 10000);
+  let reader;
+  try {
+    const response = await fetch(url, { signal: controller.signal });
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    if (!response.body) throw new Error('GIF response has no readable body');
+    reader = response.body.getReader();
+    const contentLength = response.headers.get('Content-Length');
+    if (contentLength !== null && Number(contentLength) > MAX_GIF_BYTES)
+      throw new Error('GIF exceeds 8 MiB');
+    const bytes = new Uint8Array(MAX_GIF_BYTES);
+    let total = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (total + value.byteLength > MAX_GIF_BYTES) throw new Error('GIF exceeds 8 MiB');
+      bytes.set(value, total);
+      total += value.byteLength;
+    }
+    const signature = String.fromCharCode(...bytes.subarray(0, 6));
+    if (signature !== 'GIF87a' && signature !== 'GIF89a') throw new Error('Invalid GIF signature');
+    return bytes.subarray(0, total);
+  } catch (err) {
+    controller.abort();
+    if (reader) reader.cancel().catch(() => {});
+    throw err instanceof Error ? err : new Error(String(err));
+  } finally {
+    clearTimeout(timer);
+    reader?.releaseLock();
+  }
+}
+
+function resizeGif(bytes) {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker('./gif-worker.js', { type: 'module' });
+    const timer = setTimeout(() => finish(new Error('GIF resize timed out')), 10000);
+    const finish = (error, result) => {
+      clearTimeout(timer);
+      worker.terminate();
+      error ? reject(error) : resolve(result);
+    };
+    worker.onmessage = ({ data }) => {
+      if (data?.error !== undefined) return finish(new Error(String(data.error)));
+      if (!(data?.bytes instanceof Uint8Array) || !data.bytes.byteLength || data.bytes.byteLength > MAX_GIF_BYTES)
+        return finish(new Error('Invalid GIF worker response'));
+      finish(null, data.bytes);
+    };
+    worker.onerror = event => finish(new Error(event.message || 'GIF worker failed'));
+    worker.onmessageerror = () => finish(new Error('Could not read GIF worker response'));
+    try {
+      worker.postMessage(bytes, [bytes.buffer]);
+    } catch (err) {
+      finish(err instanceof Error ? err : new Error(String(err)));
+    }
+  });
+}
 
 // Animated -> PNG only. Blob URL keeps the canvas untainted; animation collapses to frame 1.
 async function toPng(url) {
@@ -140,50 +216,73 @@ async function toPng(url) {
 
 // Safari revokes clipboard permission if you await before write(), so hand ClipboardItem the
 // unresolved promise and let it settle inside the gesture.
-function copy(e, tile) {
-  // Animated means "I want the animation" — if the pasteboard won't take it, the share
-  // sheet is the only path that delivers a real animated file, so go there directly.
-  if (e.animated && gifClip === false && canShareFiles) return shareGif(e);
-  const { url, type, convert } = pick(e);
+async function copy(e, tile) {
+  const mode = gifMode, selectedSize = size;
   const flash = (cls, msg, bad) => {
     tile.classList.add(cls);
     setTimeout(() => tile.classList.remove(cls), 700);
     toast(msg, bad);
   };
   try {
-    navigator.clipboard.write([new ClipboardItem({ [type]: convert ? toPng(url) : grab(url) })])
-      .then(() => {
-        if (type === 'image/gif') learnGif(true);
-        flash('ok', 'Copied ' + type.slice(6).toUpperCase() + ' ' + size + ' ✓');
-      }, err => onFail(e, tile, type, err, flash));
+    const { url, type, convert } = pick(e, mode === 'teams' || canShareFiles ? 'gif' : undefined, mode);
+    if (type === 'image/gif' && (mode === 'teams' || gifClip === false && canShareFiles))
+      return shareGif(e.name, url, mode);
+    if (!$busy.hidden) return toast('Preparing an image - please wait');
+    const data = (convert ? toPng(url) : grab(url)).finally(() => { $busy.hidden = true; });
+    $busy.hidden = false;
+    // ClipboardItem can refuse before the download settles; await it before learning a refusal.
+    data.catch(() => {});
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ [type]: data })]);
+    } catch (err) {
+      await data;
+      if (type !== 'image/gif') throw err;
+      const refused = err.name === 'NotSupportedError' ||
+        globalThis.ClipboardItem?.supports?.('image/gif') === false ||
+        /\bimage\/gif\b.*\b(?:not supported|unsupported)\b|\b(?:not supported|unsupported)\b.*\bimage\/gif\b/i.test(err.message);
+      if (!refused) throw err;
+      learnGif(false);
+      if (!canShareFiles)
+        return flash('err', 'Clipboard refuses GIF - tap again to copy PNG', true);
+      toast('Clipboard refuses GIF - opening share...');
+      return shareGif(e.name, url, mode);
+    }
+    await data;
+    if (type === 'image/gif') learnGif(true);
+    flash('ok', 'Copied ' + type.slice(6).toUpperCase() + ' ' + selectedSize + ' ✓');
   } catch (err) {
-    onFail(e, tile, type, err, flash);
+    flash('err', 'Copy failed: ' + err.message, true);
   }
 }
 
-// A refused GIF write is not an error the user should have to act on — remember it, then fall
-// through to the share sheet, the only path that still delivers a real animated file.
-function onFail(e, tile, type, err, flash) {
-  if (type !== 'image/gif') return flash('err', 'Copy failed: ' + err.message, true);
-  learnGif(false);
-  if (!canShareFiles) return flash('err', 'Clipboard refuses GIF — copying PNG now, tap again', true);
-  toast('Clipboard refuses GIF — opening share…');
-  return shareGif(e);
-}
-
-// ponytail: iOS sometimes voids the gesture across the GIF fetch. Cache it so a second tap
-// fires instantly inside a fresh gesture. Drop this if Safari stops being picky.
-async function shareGif(e) {
-  const { url } = pick(e, 'gif');
-  const hit = gifCache.get(url);
-  if (hit) return navigator.share({ files: [hit] }).catch(() => {});
-  toast('Fetching GIF…');
-  const file = new File([await grab(url)], e.name + '.gif', { type: 'image/gif' });
-  gifCache.set(url, file);
+// Cache prepared files so a second tap can share synchronously inside a fresh gesture.
+async function shareGif(name, url, mode) {
+  if (!canShareFiles) return toast('Native GIF file sharing is unavailable in this browser', true);
+  const key = mode + ':' + url;
+  let file = gifCache.get(key);
+  const cached = !!file;
+  if (!file) {
+    if (!$busy.hidden) return toast('Preparing an image - please wait');
+    $busy.hidden = false;
+    toast(mode === 'teams' ? 'Preparing Teams GIF...' : 'Fetching GIF...');
+    try {
+      const data = mode === 'teams' ? await resizeGif(await grabGif(url)) : await grab(url);
+      file = new File([data], name + '.gif', { type: 'image/gif' });
+      gifCache.set(key, file);
+      if (gifCache.size > 4) gifCache.delete(gifCache.keys().next().value);
+    } catch (err) {
+      return toast('GIF preparation failed: ' + err.message, true);
+    } finally {
+      $busy.hidden = true;
+    }
+  }
   try {
+    if (!navigator.canShare({ files: [file] })) throw new Error('This GIF cannot be shared natively');
     await navigator.share({ files: [file] });
   } catch (err) {
-    if (err.name === 'NotAllowedError') toast('Ready — tap again');
+    if (err.name === 'AbortError') return;
+    if (!cached && err.name === 'NotAllowedError') toast('Ready - tap again');
+    else toast('Share failed: ' + err.message, true);
   }
 }
 
@@ -229,6 +328,8 @@ $q.oninput = () => {
 };
 $more.onclick = () => search(true);
 drawSizes();
+segment($('gif-modes'), [['original', 'Original'], ['teams', 'Teams GIF']], () => gifMode,
+  v => { localStorage.gifMode = gifMode = v; });
 search();
 
 // #selftest — reports what this actual device can do, and asserts the webp->PNG converter.

@@ -1,8 +1,7 @@
 # Snag
 
-Search [7TV](https://7tv.app) emotes and copy them straight to your clipboard as
-real image files, not links, so they paste into WhatsApp, Discord, Signal or
-anything else, even apps with no 7TV integration.
+Search [7TV](https://7tv.app) emotes and copy or share them as real image files,
+not links, for use in chat apps even without 7TV integration.
 
 - **[`public/`](public/)** — the Snag web app for iOS and the browser. Add it
   to your Home Screen and it behaves like a native app. **Live:**
@@ -16,45 +15,74 @@ anything else, even apps with no 7TV integration.
 
 7TV's own site is built for desktop chat. On a phone, getting an emote into a
 conversation means long-pressing an image, saving to Photos, then attaching it.
-Snag is a search box and a grid: tap an emote, it's on your clipboard.
+Snag is a search box and a grid: tap an emote to copy or share it.
 
 
 ## The web app
 
-Two static files: `index.html`, and `snag.js` with the 7TV query and the file
-choice. No backend, no build step, no dependencies, no tracking.
+A static app served from `public/`: `index.html` handles browser interactions,
+and `snag.js` handles the 7TV query and file choice. No backend, no build step,
+no runtime CDN imports, no tracking. The optional Teams GIF worker loads a
+local, pinned, bundled GIF codec; see [`public/vendor/README.md`](public/vendor/README.md).
 
 It talks to the API directly from the browser — both
 `api.7tv.app` and `cdn.7tv.app` send permissive CORS headers, so no proxy is needed.
 
-Emotes are copied via the async Clipboard API. 7TV serves static emotes as PNG
-and animated ones as gif/webp/avif, and the app copies whichever the emote
-actually is — GIF for animated, PNG for static.
-
 ### Formats and the animation caveat
 
-There is nothing to choose: a static emote copies as a real PNG, an animated one
-copies as a GIF. There is no reason to want frame 1 of an animation, so the app
-never offers it.
+The GIF setting offers **Original** (the default) and **Teams GIF**, and is
+remembered locally. Static emotes still copy as PNG at the selected size in
+either mode; their format and size selection are unchanged.
 
-**A web page cannot put an animated GIF on the system clipboard.** The Clipboard
-API spec only permits `text/plain`, `text/html` and `image/png` to be written,
-and WebKit rejects `image/gif` outright. The `web image/gif` custom format exists
-but native apps cannot read it, so it is useless for pasting into a chat app.
+**Original** keeps the usual format and size selection.
+It attempts to copy an animated emote's native GIF via the async Clipboard API.
+**WebKit rejects `image/gif` on the clipboard.** The app remembers a GIF refusal
+only with affirmative unsupported-format evidence. Generic permission, activation
+or data errors display a failure without changing the remembered capability.
+A confirmed refusal uses native file sharing where available. The share
+sheet hands a real `File` to the OS, bypassing the clipboard. If the emote has
+no native GIF, or the browser supports neither GIF clipboard writes nor file
+sharing, the app falls back to a static image, converting WebP to PNG with a
+canvas when needed. This fallback loses the animation; after a first confirmed
+clipboard refusal without file sharing, another tap copies the static image.
 
-The workaround is the share sheet, which hands a real `File` to the OS and skips
-the pasteboard entirely. Where the clipboard refuses GIF, tapping an animated
-emote opens the share sheet instead — no separate button, the tile does it. The
-app detects the refusal once, remembers it, and routes around it from then on.
-A canvas-rendered PNG of frame 1 is the last resort, used only when the emote
-ships no GIF file or the device has neither GIF clipboard nor file sharing.
+**Teams GIF** selects the highest available native GIF size (4x down to 1x),
+regardless of the size selector. It only enlarges GIFs whose shorter side is
+below 180px, scaling both sides proportionally with integer rounding so the
+shorter side reaches 180px. It never shrinks, crops, pads or flattens the
+animation. GIFs already large enough are validated and shared unchanged.
+The 180px choice was motivated by the observed `NOOO` result in the tested
+Teams client, not by a universal Teams requirement. Files can be larger.
+
+Teams GIF uses **native file sharing only**, not the clipboard or a static
+fallback. Missing native GIFs, unavailable file sharing and preparation failures
+are reported as errors. Safari may need a second tap after preparation
+(`Ready - tap again`) to share within a fresh user gesture. Prepared files are
+cached by mode and source URL, with at most four files kept in memory.
+
+Every image download for copy/share in either mode, including static PNG/WebP,
+has a 10-second deadline covering fetch and body consumption. Teams GIF adds a
+separate 10-second worker deadline. There is no end-to-end copy/share deadline.
+
+These byte, pixel and frame limits apply only to Teams GIF:
+
+- 8 MiB input and 8 MiB output.
+- Source and target sides at most 1024px, and at most 500 frames.
+- `(source canvas area + target canvas area) * frame count <= 32,000,000` pixels
+  of decoded work, even when no enlargement is needed.
+
+Unsupported graphic-control or application metadata produces an error instead
+of silently changing playback. Loop metadata using `NETSCAPE2.0` or
+`ANIMEXTS1.0` is supported; comments may be omitted when re-encoding. Resizing
+preserves frame delays, loop counts, palettes, transparency and disposal effects.
 
 Results come 60 at a time; **Load more** appends the next page and the status
 line tracks how many of the total you have. The API rejects `page > 100`, so the
 button disappears at 6000 results, or earlier when the results run out.
 
-Size (1x–4x) is togglable and persists locally. 2x is the default — 4x is
-noticeably heavier (GIGACHAD is 83 KB at 1x and 1.2 MB at 4x).
+Size (1x–4x) is togglable and persists locally. It applies to Original GIFs and
+static images in either mode. 2x is the default; 4x is noticeably heavier
+(GIGACHAD is 83 KB at 1x and 1.2 MB at 4x).
 
 ## The Raycast extension
 
@@ -85,7 +113,7 @@ below uses that copy. Nothing here needs to be installed globally.
 just                 # list every recipe
 just serve           # the web app on http://localhost:8000
 just dev             # the Raycast extension, watching for changes
-just test            # the web app's selection rules, then the extension's tests
+just test            # all web app tests, then the extension's tests
 just build           # type-check and bundle the extension
 just clean           # drop node_modules and build output
 ```
@@ -94,10 +122,21 @@ just clean           # drop node_modules and build output
 to run on an insecure origin, so opening `index.html` as a `file://` URL will
 not work, and neither will a plain-http LAN address.
 
-Append `#selftest` to the URL to run the web app's built-in checks: it asserts
-the webp→PNG converter emits valid PNG magic bytes, verifies the
-format-selection logic, and prints what this device's clipboard actually
-supports. `just test` runs the same selection rules under Node.
+For web-only tests, with no extension install or commands, run:
+
+```sh
+node --test public/*.test.mjs
+```
+
+This runs the web selection, sharing and GIF-resize tests under Node, including
+malformed GIF and resource-limit checks. `just test` also installs and tests
+the extension, so it is not a web-only check.
+
+Append `#selftest` to the URL for limited on-device checks: PNG type, signature
+and size from the WebP-to-PNG converter, a few Original format-selection cases,
+and a report of the detected or remembered GIF clipboard support and file-sharing
+capability. It does not exercise Teams GIF selection, resizing, worker execution
+or actual sharing, and does not verify how a Teams client receives or plays GIFs.
 
 ## Deployment
 
