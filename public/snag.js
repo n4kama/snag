@@ -19,8 +19,10 @@ export function pickFile(e, size, opts) {
   const near = (ext) => order.map((s) => s + "." + ext).find((n) => e.files.includes(n));
 
   const teamsGif = e.animated && opts?.mode === "teams";
-  const file = teamsGif
-    ? [...SIZES].reverse().map((s) => s + ".gif").find((n) => e.files.includes(n))
+  const file = opts?.mode === "teams"
+    ? [...SIZES].reverse()
+      .flatMap((s) => e.animated ? [s + ".gif"] : [s + ".png", s + ".webp"])
+      .find((n) => e.files.includes(n))
     : (gif && e.animated && near("gif")) || near("png") || near("webp");
   if (!file && teamsGif) throw new Error(e.name + ": Teams mode requires a native GIF");
   if (!file) throw new Error(e.name + ": no usable file in " + e.files.join(", "));

@@ -30,9 +30,14 @@ It talks to the API directly from the browser — both
 
 ### Formats and the animation caveat
 
-The GIF setting offers **Original** (the default) and **Teams GIF**, and is
-remembered locally. Static emotes still copy as PNG at the selected size in
-either mode; their format and size selection are unchanged.
+The settings gear at the top right opens the **Original** (the default) / **Teams GIF**
+menu, and the mode is remembered locally. Teams hides the size control and uses
+the highest available source resolution for all outputs.
+
+Static emotes still copy as PNG in either mode, without upscaling. Original keeps
+the selected size and its usual fallbacks. Teams checks sizes from 4x down to 1x,
+preferring PNG over WebP only at the same size: a 4x WebP beats a 2x PNG. When WebP
+is selected, the browser converts it to PNG at the source's natural dimensions.
 
 **Original** keeps the usual format and size selection.
 It attempts to copy an animated emote's native GIF via the async Clipboard API.
@@ -46,25 +51,25 @@ sharing, the app falls back to a static image, converting WebP to PNG with a
 canvas when needed. This fallback loses the animation; after a first confirmed
 clipboard refusal without file sharing, another tap copies the static image.
 
-**Teams GIF** selects the highest available native GIF size (4x down to 1x),
-regardless of the size selector. It only enlarges GIFs whose shorter side is
+For animated emotes, **Teams** selects the highest available native GIF size
+(4x down to 1x). It only enlarges GIFs whose shorter side is
 below 180px, scaling both sides proportionally with integer rounding so the
 shorter side reaches 180px. It never shrinks, crops, pads or flattens the
 animation. GIFs already large enough are validated and shared unchanged.
 The 180px choice was motivated by the observed `NOOO` result in the tested
 Teams client, not by a universal Teams requirement. Files can be larger.
 
-Teams GIF uses **native file sharing only**, not the clipboard or a static
-fallback. Missing native GIFs, unavailable file sharing and preparation failures
+Animated emotes in Teams mode use **native file sharing only**, not the clipboard
+or a static fallback. Missing native GIFs, unavailable file sharing and preparation failures
 are reported as errors. Safari may need a second tap after preparation
 (`Ready - tap again`) to share within a fresh user gesture. Prepared files are
 cached by mode and source URL, with at most four files kept in memory.
 
 Every image download for copy/share in either mode, including static PNG/WebP,
-has a 10-second deadline covering fetch and body consumption. Teams GIF adds a
+has a 10-second deadline covering fetch and body consumption. Teams GIF preparation adds a
 separate 10-second worker deadline. There is no end-to-end copy/share deadline.
 
-These byte, pixel and frame limits apply only to Teams GIF:
+These byte, pixel and frame limits apply only to animated GIFs in Teams mode:
 
 - 8 MiB input and 8 MiB output.
 - Source and target sides at most 1024px, and at most 500 frames.
@@ -80,9 +85,10 @@ Results come 60 at a time; **Load more** appends the next page and the status
 line tracks how many of the total you have. The API rejects `page > 100`, so the
 button disappears at 6000 results, or earlier when the results run out.
 
-Size (1x–4x) is togglable and persists locally. It applies to Original GIFs and
-static images in either mode. 2x is the default; 4x is noticeably heavier
-(GIGACHAD is 83 KB at 1x and 1.2 MB at 4x).
+Size (1x–4x) is togglable in Original and persists locally for GIFs and static
+images. Teams hides the control without changing the remembered size; returning
+to Original restores it. 2x is the default; 4x is noticeably heavier (GIGACHAD is
+83 KB at 1x and 1.2 MB at 4x).
 
 ## The Raycast extension
 

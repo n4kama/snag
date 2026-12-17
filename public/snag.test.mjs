@@ -27,11 +27,27 @@ test("Teams selects the largest actual native GIF, even after clipboard refusal"
   }
 });
 
-test("static PNG selection respects size independently of GIF mode or clipboard support", () => {
+test("static PNG selection respects Original size and uses the largest size in Teams", () => {
   for (const mode of ["original", "teams"]) {
     for (const gif of [true, false]) {
       for (const size of ["1x", "2x"])
-        strictEqual(pick(stat, size, { mode, gif }).file, size + ".png");
+        strictEqual(pick(stat, size, { mode, gif }).file, (mode === "teams" ? "2x" : size) + ".png");
+    }
+  }
+});
+
+test("Teams static selection ranks resolution first, preferring PNG only at the same size", () => {
+  for (const [files, expected] of [
+    [[...stat.files, "4x.webp", "3x.png"], "4x.webp"],
+    [[...stat.files, "4x.webp", "4x.png"], "4x.png"],
+    [["1x.webp", "3x.webp", "4x.avif"], "3x.webp"],
+  ]) {
+    for (const size of SIZES) {
+      for (const gif of [true, false]) {
+        const result = pick({ ...stat, files }, size, { mode: "teams", gif });
+        strictEqual(result.file, expected);
+        strictEqual(result.size, expected.split(".")[0]);
+      }
     }
   }
 });
@@ -58,20 +74,24 @@ function deferred() {
 
 // Run the actual module (including settings handlers), replacing only browser boundaries.
 function browser(options = {}) {
-  const fetched = [], shared = [], writes = [], workers = [], converted = [], revoked = [];
-  const nodes = new Map(), timers = new Map();
+  const fetched = [], shared = [], writes = [], workers = [], converted = [], revoked = [], focused = [];
+  const nodes = new Map(), timers = new Map(), listeners = new Map();
   let timerId = 0;
   function element() {
-    const classes = new Set();
+    const classes = new Set(), handlers = new Map();
     return {
-      children: [], hidden: false, textContent: "", attributes: {},
+      children: [], hidden: false, open: false, checked: false, textContent: "", attributes: {},
       classList: {
         add: value => classes.add(value), remove: value => classes.delete(value),
         contains: value => classes.has(value),
         toggle: (value, enabled) => enabled ? classes.add(value) : classes.delete(value),
       },
       setAttribute(name, value) { this.attributes[name] = String(value); },
+      addEventListener(type, handler) { handlers.set(type, handler); },
+      dispatchEvent(event) { handlers.get(event.type)(event); },
       querySelectorAll() { return [...this.children]; },
+      contains(target) { return this === target || this.children.some(child => child.contains(target)); },
+      focus() { focused.push(this); document.activeElement = this; },
       append(...children) {
         for (const child of children) {
           this.children.push(child);
@@ -86,6 +106,22 @@ function browser(options = {}) {
     return nodes.get(id);
   };
   node("busy").hidden = true;
+  for (const [, id, value] of html.matchAll(/<input id="(mode-[^"]+)" type="radio" name="gif-mode" value="([^"]+)"/g)) {
+    const radio = node(id);
+    radio.value = value;
+    node("gif-modes").append(radio);
+  }
+  node("settings-panel").append(node("gif-modes"), node("teams-note"));
+  node("settings").append(node("settings-toggle"), node("settings-panel"));
+  const document = {
+    activeElement: null,
+    addEventListener: (type, handler) => listeners.set(type, handler),
+    getElementById: node,
+    createElement: tag => tag === "canvas" ? {
+      getContext: () => ({ drawImage() {} }),
+      toBlob: callback => callback(options.nullPng ? null : png),
+    } : element(),
+  };
   const storage = new Proxy({ ...options.storage }, {
     set(target, key, value) { target[key] = String(value); return true; },
   });
@@ -134,17 +170,18 @@ function browser(options = {}) {
       createObjectURL: blob => { converted.push(blob); return "blob:test"; },
       revokeObjectURL: url => revoked.push(url),
     },
-    document: {
-      getElementById: node,
-      createElement: tag => tag === "canvas" ? {
-        getContext: () => ({ drawImage() {} }),
-        toBlob: callback => callback(options.nullPng ? null : png),
-      } : element(),
-    },
+    document,
   });
   return Object.assign(app, {
-    fetched, shared, writes, workers, converted, revoked, storage, timers, node, tile: element(),
+    fetched, shared, writes, workers, converted, revoked, focused, storage, timers, node, document, tile: element(),
     select: (id, label) => node(id).children.find(button => button.textContent === label).onclick(),
+    selectMode: value => {
+      for (const radio of node("gif-modes").children) radio.checked = radio.value === value;
+      const radio = node("mode-" + value);
+      radio.focus();
+      radio.onchange({ target: radio });
+    },
+    dispatch: (type, event) => listeners.get(type)(event),
   });
 }
 
@@ -154,17 +191,118 @@ function visibleError(app, expected) {
   strictEqual(app.node("busy").hidden, true);
 }
 
-test("GIF mode defaults to Original, restores Teams, and remembers button changes", () => {
+test("GIF mode defaults to Original, restores Teams, and remembers radio changes", () => {
   for (const remembered of [undefined, "invalid", "original", "teams"]) {
     const app = browser({ storage: remembered === undefined ? {} : { gifMode: remembered } });
-    const selected = () => app.node("gif-modes").children.find(b => b.attributes["aria-pressed"] === "true").textContent;
-    strictEqual(selected(), remembered === "teams" ? "Teams GIF" : "Original");
-    app.select("gif-modes", "Teams GIF");
+    const selected = () => app.node("gif-modes").children.filter(radio => radio.checked).map(radio => radio.value);
+    deepStrictEqual(selected(), [remembered === "teams" ? "teams" : "original"]);
+    strictEqual(app.node("sizes").hidden, remembered === "teams");
+    strictEqual(app.storage.gifMode, remembered, "initialization must not rewrite the stored preference");
+    strictEqual(app.node("settings").open, false);
+    app.selectMode("teams");
     strictEqual(app.storage.gifMode, "teams");
-    strictEqual(selected(), "Teams GIF");
-    app.select("gif-modes", "Original");
+    deepStrictEqual(selected(), ["teams"]);
+    strictEqual(app.node("sizes").hidden, true);
+    app.selectMode("original");
     strictEqual(app.storage.gifMode, "original");
-    strictEqual(selected(), "Original");
+    deepStrictEqual(selected(), ["original"]);
+    strictEqual(app.node("sizes").hidden, false);
+  }
+});
+
+test("Teams hides sizes without changing the remembered Original selection", () => {
+  for (const remembered of [undefined, ...SIZES]) {
+    const app = browser({ storage: remembered ? { size: remembered } : {} });
+    const selected = () => app.node("sizes").children.find(button => button.attributes["aria-pressed"] === "true").textContent;
+    deepStrictEqual(app.node("sizes").children.map(button => button.textContent), SIZES);
+    strictEqual(selected(), remembered ?? "2x");
+    for (const mode of ["teams", "original"]) {
+      app.selectMode(mode);
+      strictEqual(app.node("sizes").hidden, mode === "teams");
+      strictEqual(app.storage.size, remembered);
+      strictEqual(selected(), remembered ?? "2x");
+    }
+    app.select("sizes", "3x");
+    app.selectMode("teams");
+    app.selectMode("original");
+    strictEqual(app.storage.size, "3x");
+    strictEqual(selected(), "3x");
+  }
+});
+
+test("settings uses a named native disclosure, grouped radios and explicitly hidden controls", () => {
+  match(html, /<details id="settings">\s*<summary[^>]*aria-label="Settings">/);
+  match(html, /<svg width="24" height="24"[^>]*aria-hidden="true" focusable="false">/);
+  match(html, /<fieldset id="gif-modes">\s*<legend>Copy mode<\/legend>/);
+  match(html, /<p id="teams-note">[^<]+<\/p>\s*<\/div>\s*<\/details>/);
+  match(html, /#sizes\[hidden\],\s*#more\[hidden\]\s*\{\s*display:none;/);
+  match(html, /#settings summary:focus-visible/);
+});
+
+test("radio changes keep settings open and preserve radio focus", () => {
+  const app = browser();
+  app.node("settings").open = true;
+  for (const mode of ["teams", "original"]) {
+    app.selectMode(mode);
+    strictEqual(app.node("settings").open, true);
+    strictEqual(app.document.activeElement, app.node("mode-" + mode));
+  }
+});
+
+test("Escape closes settings and returns focus only when the disclosure is open", () => {
+  const app = browser();
+  let prevented = 0;
+  const escape = { key: "Escape", preventDefault: () => prevented++ };
+  app.node("settings").open = true;
+  app.selectMode("teams");
+  app.dispatch("keydown", { key: "ArrowUp" });
+  strictEqual(app.node("settings").open, true);
+  strictEqual(app.document.activeElement, app.node("mode-teams"));
+  app.dispatch("keydown", escape);
+  strictEqual(app.node("settings").open, false);
+  strictEqual(app.document.activeElement, app.node("settings-toggle"));
+  strictEqual(prevented, 1);
+  app.node("q").focus();
+  app.dispatch("keydown", escape);
+  strictEqual(app.document.activeElement, app.node("q"));
+  strictEqual(prevented, 1);
+});
+
+test("inside clicks keep settings open; outside clicks close without moving focus", () => {
+  const app = browser();
+  app.node("settings").open = true;
+  app.selectMode("teams");
+  for (const id of ["settings", "settings-toggle", "settings-panel", "mode-teams", "teams-note"]) {
+    app.dispatch("click", { target: app.node(id) });
+    strictEqual(app.node("settings").open, true);
+  }
+  app.node("q").focus();
+  app.dispatch("click", { target: app.node("q") });
+  strictEqual(app.node("settings").open, false);
+  strictEqual(app.document.activeElement, app.node("q"));
+  app.node("settings").open = true;
+  app.selectMode("original");
+  app.dispatch("click", { target: app.tile });
+  strictEqual(app.node("settings").open, false);
+  strictEqual(app.document.activeElement, app.node("mode-original"), "non-focusable outside clicks must not focus the summary");
+});
+
+test("focusout keeps settings open within the disclosure and closes outside or on lost focus without stealing focus", () => {
+  const app = browser();
+  for (const [relatedTarget, open] of [
+    [app.node("mode-original"), true],
+    [app.node("mode-teams"), true],
+    [app.node("settings-toggle"), true],
+    [app.node("sizes").children[0], false],
+    [app.node("q"), false],
+    [null, false],
+  ]) {
+    app.node("settings").open = true;
+    app.document.activeElement = relatedTarget;
+    app.node("settings").dispatchEvent({ type: "focusout", relatedTarget });
+    strictEqual(app.node("settings").open, open);
+    strictEqual(app.document.activeElement, relatedTarget);
+    strictEqual(app.focused.length, 0, "focusout must not call focus()");
   }
 });
 
@@ -184,7 +322,7 @@ test("copy caches by actual URL and mode, and cached sharing runs before copy re
   await retry;
   strictEqual(app.shared[3], app.shared[0]);
 
-  app.select("gif-modes", "Teams GIF");
+  app.selectMode("teams");
   await app.copy(anim, app.tile);
   const teamsRetry = app.copy(anim, app.tile);
   strictEqual(app.shared.length, 6);
@@ -235,17 +373,50 @@ test("Teams bypasses the clipboard regardless of remembered GIF support", async 
   }
 });
 
-test("static images still copy the selected PNG in both modes", async () => {
+test("static images copy the chosen PNG in Original and the largest PNG in Teams", async () => {
   for (const gifMode of ["original", "teams"]) {
     const app = browser({ storage: { gifMode, size: "1x" } });
     await app.copy(stat, app.tile);
-    deepStrictEqual(app.fetched, [pick(stat, "1x").url]);
+    deepStrictEqual(app.fetched, [CDN + "s/" + (gifMode === "teams" ? "2x" : "1x") + ".png"]);
+    match(app.node("toast").textContent, gifMode === "teams" ? /Copied PNG 2x/ : /Copied PNG 1x/);
+    strictEqual(app.storage.size, "1x");
     strictEqual((await app.writes[0][0].data["image/png"]).type, "image/png");
     strictEqual(app.shared.length, 0);
     strictEqual(app.workers.length, 0);
     strictEqual(app.converted.length, 0);
     strictEqual(app.storage.gifClip, undefined);
   }
+});
+
+test("Teams copies the highest static resolution and captures its actual size before awaiting", async () => {
+  for (const ext of ["png", "webp"]) {
+    const download = deferred();
+    const app = browser({ storage: { gifMode: "teams", size: "1x" }, fetch: () => download.promise });
+    const copying = app.copy({ ...stat, files: [...stat.files, "3x.png", "4x." + ext] }, app.tile);
+    strictEqual(app.writes.length, 1, "clipboard.write must start in the tap call stack");
+    deepStrictEqual(app.fetched, [CDN + "s/4x." + ext]);
+    strictEqual(app.storage.size, "1x");
+    app.selectMode("original");
+    app.select("sizes", "3x");
+    download.resolve(response(CDN + "s/4x." + ext));
+    await copying;
+    match(app.node("toast").textContent, /Copied PNG 4x/);
+    strictEqual((await app.writes[0][0].data["image/png"]).type, "image/png");
+    strictEqual(app.converted.length, ext === "webp" ? 1 : 0);
+    deepStrictEqual(app.revoked, ext === "webp" ? ["blob:test"] : []);
+    strictEqual(app.storage.size, "3x");
+    strictEqual(app.shared.length, 0);
+    strictEqual(app.workers.length, 0);
+    strictEqual(app.storage.gifClip, undefined);
+  }
+});
+
+test("Original fallback toast reports the actual file size rather than the requested size", async () => {
+  const app = browser({ storage: { size: "4x" } });
+  await app.copy(stat, app.tile);
+  deepStrictEqual(app.fetched, [CDN + "s/1x.png"]);
+  match(app.node("toast").textContent, /Copied PNG 1x/);
+  strictEqual(app.storage.size, "4x");
 });
 
 test("Teams reports unavailable sharing or a missing native GIF without clipboard fallback", async () => {
@@ -270,7 +441,7 @@ test("pending download and clipboard fallback retain the tapped URL and mode", a
   await writeStarted.promise;
   strictEqual(app.node("busy").hidden, false);
   app.select("sizes", "1x");
-  app.select("gif-modes", "Teams GIF");
+  app.selectMode("teams");
   clipboard.reject(failure("NotSupportedError", "GIF refused"));
   await Promise.resolve();
   strictEqual(app.storage.gifClip, undefined, "do not learn refusal until the download succeeds");
@@ -281,8 +452,8 @@ test("pending download and clipboard fallback retain the tapped URL and mode", a
   strictEqual(app.gifCache.has("original:" + pick(anim, "2x").url), true);
   strictEqual(app.shared.length, 1);
   strictEqual(app.storage.gifClip, "false");
+  app.selectMode("original");
   app.select("sizes", "2x");
-  app.select("gif-modes", "Original");
   const retry = app.copy(anim, app.tile);
   strictEqual(app.shared.length, 2);
   await retry;
@@ -293,8 +464,8 @@ test("Teams preparation keeps its captured URL and mode when settings change dur
   const download = deferred();
   const app = browser({ storage: { gifMode: "teams" }, fetch: () => download.promise });
   const copying = app.copy(anim, app.tile);
+  app.selectMode("original");
   app.select("sizes", "1x");
-  app.select("gif-modes", "Original");
   download.resolve(response(pick(anim, "2x").url));
   await copying;
   deepStrictEqual(app.fetched, [pick(anim, "2x").url]);
@@ -401,7 +572,7 @@ for (const sharing of [false, true]) {
         const copying = app.copy(anim, app.tile);
         const signal = await started.promise;
         strictEqual(app.node("busy").hidden, false);
-        app.select("gif-modes", "Teams GIF");
+        app.selectMode("teams");
         await app.copy(anim, app.tile);
         strictEqual(app.fetched.length, 1, "Teams must wait for the Original download");
         const deadlines = [...app.timers.values()].filter(timer => timer.delay === 10000);

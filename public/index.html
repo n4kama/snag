@@ -15,19 +15,50 @@
     padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
   }
   header { position:sticky; top:0; z-index:2; background:var(--bg); padding:12px 12px 8px; }
+  .search-row { display:flex; gap:8px; align-items:center; }
   #q {
-    width:100%; padding:14px 16px; font-size:17px; border:0; border-radius:12px;
+    width:100%; min-width:0; padding:14px 16px; font-size:17px; border:0; border-radius:12px;
     background:var(--card); color:var(--fg); outline:2px solid transparent;
   }
   #q:focus { outline-color:var(--accent); }
+  #settings { position:relative; flex:none; }
+  #settings summary {
+    display:flex; align-items:center; justify-content:center; width:44px; height:44px;
+    list-style:none; cursor:pointer; border-radius:12px; background:var(--card); color:var(--dim);
+  }
+  #settings summary::-webkit-details-marker { display:none; }
+  #settings summary:hover, #settings[open] summary { color:var(--fg); }
+  #settings summary:focus-visible, #gif-modes input:focus-visible + span, .seg button:focus-visible {
+    outline:2px solid var(--accent); outline-offset:2px;
+  }
+  #settings-panel {
+    position:absolute; right:0; top:calc(100% + 8px);
+    width:min(280px,calc(100vw - 24px - env(safe-area-inset-left) - env(safe-area-inset-right)));
+    padding:16px; border:1px solid #ffffff14; border-radius:12px;
+    background:var(--card); box-shadow:0 8px 24px #0006;
+  }
+  #gif-modes { min-width:0; margin:0; padding:0; border:0; }
+  #gif-modes legend { padding:0; margin-bottom:4px; font-size:13px; font-weight:600; }
+  #gif-modes label { position:relative; display:block; cursor:pointer; }
+  #gif-modes input {
+    position:absolute; inset:0; width:100%; height:100%; margin:0;
+    opacity:0; cursor:inherit;
+  }
+  #gif-modes span {
+    display:flex; align-items:center; min-height:44px; padding:10px 12px; border-radius:8px;
+  }
+  #gif-modes input:checked + span { background:#29d8f814; color:var(--accent); }
+  #gif-modes label:hover span { background:#29d8f824; }
+  #teams-note { margin:8px 0 0; font-size:12px; color:var(--dim); }
   .seg { display:flex; gap:4px; margin-top:8px; align-items:center; }
+  #sizes[hidden], #more[hidden] { display:none; }
   .seg b { font-size:11px; color:var(--dim); font-weight:600; margin-right:2px; }
   .seg button {
     flex:1; padding:7px 0; font-size:12px; font-weight:600; border:0; border-radius:8px;
     background:var(--card); color:var(--dim);
   }
   .seg button[aria-pressed=true] { background:var(--accent); color:#000; }
-  #status, #gif-note, #busy { padding:0 4px; font-size:13px; color:var(--dim); min-height:18px; margin-top:8px; }
+  #status, #busy { padding:0 4px; font-size:13px; color:var(--dim); min-height:18px; margin-top:8px; }
   #grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(96px,1fr)); gap:8px; padding:0 12px 24px; }
   .tile {
     background:var(--card); border-radius:12px; padding:8px 6px; text-align:center;
@@ -58,10 +89,27 @@
 </style>
 
 <header>
-  <input id="q" type="search" placeholder="Search emotes…" autocomplete="off" autocorrect="off" autocapitalize="off" enterkeyhint="search">
+  <div class="search-row">
+    <input id="q" type="search" placeholder="Search emotes…" autocomplete="off" autocorrect="off" autocapitalize="off" enterkeyhint="search">
+    <details id="settings">
+      <summary id="settings-toggle" aria-label="Settings">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true" focusable="false">
+          <circle cx="12" cy="12" r="8.5" stroke-width="3" stroke-dasharray="1.4 1.27" />
+          <circle cx="12" cy="12" r="7.3" stroke-width="1.5" />
+          <circle cx="12" cy="12" r="3" stroke-width="1.5" />
+        </svg>
+      </summary>
+      <div id="settings-panel">
+        <fieldset id="gif-modes">
+          <legend>Copy mode</legend>
+          <label><input id="mode-original" type="radio" name="gif-mode" value="original" checked><span>Original</span></label>
+          <label><input id="mode-teams" type="radio" name="gif-mode" value="teams" aria-describedby="teams-note"><span>Teams GIF</span></label>
+        </fieldset>
+        <p id="teams-note">Highest resolution. GIFs use native sharing, with a shorter side of at least 180px. Not a universal Teams requirement.</p>
+      </div>
+    </details>
+  </div>
   <div class="seg" id="sizes"><b>SIZE</b></div>
-  <div class="seg" id="gif-modes"><b>GIF</b></div>
-  <div id="gif-note">Teams GIF: largest GIF, shorter side at least 180px, native sharing. Not a universal Teams requirement; size still applies to static images.</div>
   <div id="busy" role="status" hidden>Preparing image - please wait...</div>
   <div id="status">Trending</div>
 </header>
@@ -87,7 +135,7 @@ let gifMode = localStorage.gifMode === 'teams' ? 'teams' : 'original';
 
 const $ = id => document.getElementById(id);
 const $q = $('q'), $grid = $('grid'), $status = $('status'), $toast = $('toast'), $more = $('more');
-const $busy = $('busy');
+const $busy = $('busy'), $settings = $('settings');
 const gifCache = new Map();
 let seq = 0;
 
@@ -119,7 +167,7 @@ const drawSizes = () =>
 // a refused GIF means taking the static path, and webp means a canvas conversion.
 function pick(e, force, mode = 'original') {
   const f = pickFile(e, size, { gif: force === 'gif' || gifClip !== false, mode });
-  return { url: f.url, type: f.ext === 'gif' ? 'image/gif' : 'image/png', convert: f.ext === 'webp' };
+  return { url: f.url, type: f.ext === 'gif' ? 'image/gif' : 'image/png', convert: f.ext === 'webp', size: f.size };
 }
 
 async function grab(url) {
@@ -217,14 +265,14 @@ async function toPng(url) {
 // Safari revokes clipboard permission if you await before write(), so hand ClipboardItem the
 // unresolved promise and let it settle inside the gesture.
 async function copy(e, tile) {
-  const mode = gifMode, selectedSize = size;
+  const mode = gifMode;
   const flash = (cls, msg, bad) => {
     tile.classList.add(cls);
     setTimeout(() => tile.classList.remove(cls), 700);
     toast(msg, bad);
   };
   try {
-    const { url, type, convert } = pick(e, mode === 'teams' || canShareFiles ? 'gif' : undefined, mode);
+    const { url, type, convert, size: selectedSize } = pick(e, mode === 'teams' || canShareFiles ? 'gif' : undefined, mode);
     if (type === 'image/gif' && (mode === 'teams' || gifClip === false && canShareFiles))
       return shareGif(e.name, url, mode);
     if (!$busy.hidden) return toast('Preparing an image - please wait');
@@ -328,8 +376,27 @@ $q.oninput = () => {
 };
 $more.onclick = () => search(true);
 drawSizes();
-segment($('gif-modes'), [['original', 'Original'], ['teams', 'Teams GIF']], () => gifMode,
-  v => { localStorage.gifMode = gifMode = v; });
+$('sizes').hidden = gifMode !== 'original';
+for (const radio of $('gif-modes').querySelectorAll('input')) {
+  radio.checked = radio.value === gifMode;
+  radio.onchange = () => {
+    localStorage.gifMode = gifMode = radio.value;
+    $('sizes').hidden = gifMode !== 'original';
+  };
+}
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && $settings.open) {
+    $settings.open = false;
+    $('settings-toggle').focus();
+    event.preventDefault();
+  }
+});
+document.addEventListener('click', event => {
+  if (!$settings.contains(event.target)) $settings.open = false;
+});
+$settings.addEventListener('focusout', event => {
+  if (!$settings.contains(event.relatedTarget)) $settings.open = false;
+});
 search();
 
 // #selftest — reports what this actual device can do, and asserts the webp->PNG converter.
