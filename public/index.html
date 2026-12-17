@@ -174,11 +174,12 @@ function onFail(e, tile, type, err, flash) {
 // ponytail: iOS sometimes voids the gesture across the GIF fetch. Cache it so a second tap
 // fires instantly inside a fresh gesture. Drop this if Safari stops being picky.
 async function shareGif(e) {
-  const hit = gifCache.get(e.id);
+  const { url } = pick(e, 'gif');
+  const hit = gifCache.get(url);
   if (hit) return navigator.share({ files: [hit] }).catch(() => {});
   toast('Fetching GIF…');
-  const file = new File([await grab(pick(e, 'gif').url)], e.name + '.gif', { type: 'image/gif' });
-  gifCache.set(e.id, file);
+  const file = new File([await grab(url)], e.name + '.gif', { type: 'image/gif' });
+  gifCache.set(url, file);
   try {
     await navigator.share({ files: [file] });
   } catch (err) {
